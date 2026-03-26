@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>My To-Do List</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.development.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.development.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <!-- Firebase -->
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0f1117; min-height: 100vh; }
+    input[type="date"]::-webkit-calendar-picker-indicator { opacity: 0.4; cursor: pointer; filter: invert(1); }
+    ::-webkit-scrollbar { width: 6px; } ::-webkit-scrollbar-track { background: #1a1d27; } ::-webkit-scrollbar-thumb { background: #2e3347; border-radius: 3px; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script>
+    const firebaseConfig = {
+      apiKey: "AIzaSyA1ocSn08pwsFgDCW3KjjqmDaIi3dNzMJQ",
+      authDomain: "marks-to-do-app.firebaseapp.com",
+      databaseURL: "https://marks-to-do-app-default-rtdb.firebaseio.com",
+      projectId: "marks-to-do-app",
+      storageBucket: "marks-to-do-app.firebasestorage.app",
+      messagingSenderId: "878808532775",
+      appId: "1:878808532775:web:dc22ff7116391532388b02"
+    };
+    firebase.initializeApp(firebaseConfig);
+    window.db = firebase.database();
+  </script>
+
+  <script type="text/babel">
+    const { useState, useMemo, useEffect } = React;
+
+    const PRIORITIES = [
+      { label: "High",   bg: "#3b1219", color: "#f87171", border: "#7f1d1d", dot: "#ef4444" },
+      { label: "Medium", bg: "#2d2a10", color: "#fbbf24", border: "#78350f", dot: "#f59e0b" },
+      { label: "Low",    bg: "#0d2d1a", color: "#4ade80", border: "#14532d", dot: "#22c55e" },
+    ];
+
+    function getPriority(label) { return PRIORITIES.find(p => p.label === label) || PRIORITIES[1]; }
+
+    function formatDate(dateStr) {
+      if (!dateStr) return null;
+      const [y, m, d] = dateStr.split("-");
+      const date = new Date(y, m - 1, d);
+      const today = new Date(); today.setHours(0, 0, 0, 0);
+      const diff = Math.floor((date - today) / 86400000);
+      if (diff < 0) return { text: `Overdue by ${Math.abs(diff)}d`, color: "#f87171" };
+      if (diff === 0) return { text: "Due today", color: "#fbbf24" };
+      if (diff === 1) return { text: "Due tomorrow", color: "#94a3b8" };
+      return { text: `Due ${date.toLocaleDateString("en-US", { month: "short", day: "numeric" })}`, color: "#64748b" };
+    }
+
+    const DAILY_TINTS = ["rgba(79,70,229,0.25)","rgba(16,185,129,0.2)","rgba(245,158,11,0.2)","rgba(239,68,68,0.2)","rgba(14,165,233,0.25)","rgba(168,85,247,0.2)","rgba(20,184,166,0.2)"];
+    function getDailySeed() { const n = new Date(); return n.getFullYear() * 10000 + (n.getMonth() + 1) * 100 + n.getDate(); }
+    function getDailyImage(retry = 0) { return `https://picsum.photos/seed/${getDailySeed() + retry}/900/280`; }
+    function getDailyTint() { return DAILY_TINTS[getDailySeed() % DAILY_TINTS.length]; }
+
+    function App() {
+      const [tasks, setTasks] = useState([]);
+      const [dbLoaded, setDbLoaded] = useState(false);
+      const [syncing, setSyncing] = useState(false);
+      const [imgLoaded, setImgLoaded] = useState(false);
+      const [imgError, setImgError] = useState(false);
+      const [retryCount, setRetryCount] = useState(0);
+      const dailyImage = getDailyImage(retryCount);
+      const dailyTint = getDailyTint();
+      const [text, setText] = useState("");
+      const [priority, setPriority] = useState("Medium");
+      const [dueDate, setDueDate] = useState("");
+      const [filter, setFilter] = useState("All");
+      const [editId, setEditId] = useState(null);
+      const today = new Date().toISOString().split("T")[0];
+
+      useEffect(() => {
+        const ref = db.ref("tasks");
+        ref.on("value", snap => {
+          const val = snap.val();
+          setTasks(val ? Object.values(val) : []);
+          setDbLoaded(true);
+        });
+        return () => ref.off();
+      }, []);
+
+      function saveTask(task) {
+        setSyncing(true);
+        db.ref("tasks/" + task.id).set(task).then(() => setSyncing(false));
+      }
+
+      function addTask() {
+        if (!text.trim()) return;
+        if (editId !== null) {
+          const updated = tasks.find(t => t.id === editId);
+          if (updated) saveTask({ ...updated, text: text.trim(), priority, dueDate });
+          setEditId(null);
+        } else {
+          saveTask({ id: Date.now(), text: text.trim(), priority, dueDate, done: false });
+        }
+        setText(""); setPriority("Medium"); setDueDate("");
+      }
+
+      function toggleDone(id) {
+        const task = tasks.find(t => t.id === id);
+        if (task) saveTask({ ...task, done: !task.done });
+      }
+
+      function deleteTask(id) {
+        setSyncing(true);
+        db.ref("tasks/" + id).remove().then(() => setSyncing(false));
+      }
+
+      function clearCompleted() {
+        setSyncing(true);
+        const updates = {};
+        tasks.filter(t => t.done).forEach(t => { updates["tasks/" + t.id] = null; });
+        db.ref().update(updates).then(() => setSyncing(false));
+      }
+
+      function startEdit(task) { setEditId(task.id); setText(task.text); setPriority(task.priority); setDueDate(task.dueDate); }
+      function cancelEdit() { setEditId(null); setText(""); setPriority("Medium"); setDueDate(""); }
+
+      const filtered = useMemo(() => {
+        const order = ["High", "Medium", "Low"];
+        const sorted = [...tasks].sort((a, b) => order.indexOf(a.priority) - order.indexOf(b.priority));
+        if (filter === "Active") return sorted.filter(t => !t.done);
+        if (filter === "Completed") return sorted.filter(t => t.done);
+        return sorted;
+      }, [tasks, filter]);
+
+      const counts = { all: tasks.length, active: tasks.filter(t => !t.done).length, completed: tasks.filter(t => t.done).length };
+
+      return (
+        <div style={{ minHeight: "100vh", display: "flex", justifyContent: "center", alignItems: "flex-start", padding: "40px 16px 80px", background: "#0f1117" }}>
+          <div style={{ width: "100%", maxWidth: 500 }}>
+            <div style={{ borderRadius: 20, overflow: "hidden", marginBottom: 20, position: "relative", height: 160, background: "#1a1d27", border: "1px solid #2e3347" }}>
+              {!imgLoaded && !imgError && (
+                <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", gap: 8 }}>
+                  <div style={{ width: 28, height: 28, border: "2px solid #2e3347", borderTopColor: "#6366f1", borderRadius: "50%", animation: "spin 0.8s linear infinite" }}></div>
+                  <span style={{ color: "#475569", fontSize: 12 }}>Loading today's image…</span>
+                </div>
+              )}
+              {imgError && (
+                <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", gap: 6 }}>
+                  <span style={{ fontSize: 28 }}>🖼️</span>
+                  <span style={{ color: "#475569", fontSize: 12 }}>Couldn't load image</span>
+                  <button onClick={() => { setImgError(false); setImgLoaded(false); setRetryCount(r => r + 1); }} style={{ marginTop: 4, fontSize: 11, color: "#6366f1", background: "none", border: "none", cursor: "pointer", textDecoration: "underline" }}>Try another</button>
+                </div>
+              )}
+              <img src={dailyImage} onLoad={() => setImgLoaded(true)} onError={() => setImgError(true)}
+                style={{ width: "100%", height: "100%", objectFit: "cover", display: imgLoaded ? "block" : "none" }} alt="Daily photo" />
+              {imgLoaded && <div style={{ position: "absolute", inset: 0, background: dailyTint, mixBlendMode: "multiply" }}></div>}
+              <div style={{ position: "absolute", inset: 0, background: "linear-gradient(to top, rgba(15,17,23,0.88) 0%, rgba(15,17,23,0.1) 55%)", display: "flex", alignItems: "flex-end", padding: "14px 18px" }}>
+                <div style={{ flex: 1 }}>
+                  <h1 style={{ fontSize: 22, fontWeight: 800, color: "#f1f5f9", letterSpacing: "-0.5px", textShadow: "0 1px 8px rgba(0,0,0,0.8)" }}>Mark's To-Do List</h1>
+                  <p style={{ color: "#94a3b8", fontSize: 12, marginTop: 2 }}>{counts.active} task{counts.active !== 1 ? "s" : ""} remaining · {new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}</p>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 5, background: "rgba(15,17,23,0.6)", borderRadius: 20, padding: "4px 10px" }}>
+                  <div style={{ width: 7, height: 7, borderRadius: "50%", background: syncing ? "#f59e0b" : dbLoaded ? "#22c55e" : "#475569", transition: "background 0.3s" }}></div>
+                  <span style={{ fontSize: 10, color: "#94a3b8", fontWeight: 600 }}>{syncing ? "Saving…" : dbLoaded ? "Synced" : "Connecting…"}</span>
+                </div>
+              </div>
+            </div>
+            <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+            {!dbLoaded && (
+              <div style={{ textAlign: "center", padding: "32px 0", color: "#475569", fontSize: 13, display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+                <div style={{ width: 16, height: 16, border: "2px solid #2e3347", borderTopColor: "#6366f1", borderRadius: "50%", animation: "spin 0.8s linear infinite" }}></div>
+                Loading your tasks from the cloud…
+              </div>
+            )}
+            {dbLoaded && (
+              <div style={{ background: "#1a1d27", borderRadius: 16, border: "1px solid #2e3347", padding: 16, marginBottom: 12, boxShadow: "0 4px 24px rgba(0,0,0,0.4)" }}>
+                <input
+                  style={{ width: "100%", border: "1.5px solid #2e3347", borderRadius: 10, outline: "none", fontSize: 14, fontWeight: 500, color: "#e2e8f0", marginBottom: 12, background: "#0f1117", padding: "10px 14px", colorScheme: "dark" }}
+                  placeholder="Click here and type a task..."
+                  value={text}
+                  onChange={e => setText(e.target.value)}
+                  onKeyDown={e => e.key === "Enter" && addTask()}
+                  onFocus={e => e.target.style.borderColor = "#6366f1"}
+                  onBlur={e => e.target.style.borderColor = "#2e3347"}
+                />
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                  <div style={{ display: "flex", gap: 4 }}>
+                    {PRIORITIES.map(p => (
+                      <button key={p.label} onClick={() => setPriority(p.label)}
+                        style={{ padding: "3px 10px", borderRadius: 999, fontSize: 11, fontWeight: 700, border: `1px solid ${priority === p.label ? p.border : "#2e3347"}`, background: priority === p.label ? p.bg : "#0f1117", color: priority === p.label ? p.color : "#475569", cursor: "pointer", transition: "all 0.15s" }}
+                      >{p.label}</button>
+                    ))}
+                  </div>
+                  <input type="date" min={today} value={dueDate} onChange={e => setDueDate(e.target.value)}
+                    style={{ fontSize: 11, color: "#64748b", border: "1px solid #2e3347", borderRadius: 999, padding: "3px 10px", outline: "none", background: "#0f1117", colorScheme: "dark" }}
+                  />
+                  <div style={{ marginLeft: "auto", display: "flex", gap: 4 }}>
+                    {editId !== null && (
+                      <button onClick={cancelEdit} style={{ padding: "6px 12px", borderRadius: 10, fontSize: 11, fontWeight: 700, background: "#1e2130", color: "#94a3b8", border: "1px solid #2e3347", cursor: "pointer" }}>Cancel</button>
+                    )}
+                    <button onClick={addTask} disabled={!text.trim()}
+                      style={{ padding: "6px 16px", borderRadius: 10, fontSize: 11, fontWeight: 800, background: text.trim() ? "#4f46e5" : "#1e2130", color: text.trim() ? "#fff" : "#3d4460", border: "none", cursor: text.trim() ? "pointer" : "not-allowed", transition: "all 0.15s" }}
+                    >{editId !== null ? "Save" : "+ Add Task"}</button>
+                  </div>
+                </div>
+              </div>
+            )}
+            {dbLoaded && (
+              <div style={{ display: "flex", gap: 4, background: "#1a1d27", border: "1px solid #2e3347", borderRadius: 12, padding: 4, marginBottom: 12 }}>
+                {["All", "Active", "Completed"].map(f => (
+                  <button key={f} onClick={() => setFilter(f)}
+                    style={{ flex: 1, padding: "6px", borderRadius: 8, fontSize: 11, fontWeight: 700, border: "none", cursor: "pointer", background: filter === f ? "#4f46e5" : "transparent", color: filter === f ? "#fff" : "#475569", transition: "all 0.15s" }}
+                  >{f} ({counts[f.toLowerCase()]})</button>
+                ))}
+              </div>
+            )}
+            {dbLoaded && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {filtered.length === 0 && (
+                  <div style={{ textAlign: "center", padding: "48px 0", color: "#334155", fontSize: 13 }}>
+                    {filter === "Completed" ? "No completed tasks yet." : "Nothing to do — enjoy the break!"}
+                  </div>
+                )}
+                {filtered.map(task => {
+                  const p = getPriority(task.priority);
+                  const due = task.dueDate ? formatDate(task.dueDate) : null;
+                  return (
+                    <div key={task.id} style={{ background: "#1a1d27", borderRadius: 16, border: `1px solid ${editId === task.id ? "#4f46e5" : "#2e3347"}`, padding: "12px 14px", display: "flex", alignItems: "flex-start", gap: 10, opacity: task.done ? 0.45 : 1, boxShadow: "0 2px 8px rgba(0,0,0,0.3)", transition: "opacity 0.2s" }}>
+                      <button onClick={() => toggleDone(task.id)} style={{ marginTop: 2, flexShrink: 0, width: 20, height: 20, borderRadius: "50%", border: `2px solid ${task.done ? "#4f46e5" : "#2e3347"}`, background: task.done ? "#4f46e5" : "transparent", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", transition: "all 0.2s" }}>
+                        {task.done && <svg width="10" height="8" viewBox="0 0 10 8" fill="none"><path d="M1 4l3 3 5-6" stroke="white" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>}
+                      </button>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <p style={{ fontSize: 13, fontWeight: 600, color: task.done ? "#475569" : "#cbd5e1", textDecoration: task.done ? "line-through" : "none" }}>{task.text}</p>
+                        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 5 }}>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 10, fontWeight: 700, padding: "2px 8px", borderRadius: 999, background: p.bg, color: p.color, border: `1px solid ${p.border}` }}>
+                            <span style={{ width: 6, height: 6, borderRadius: "50%", background: p.dot, display: "inline-block" }}></span>{task.priority}
+                          </span>
+                          {due && <span style={{ fontSize: 11, fontWeight: 600, color: due.color }}>📅 {due.text}</span>}
+                        </div>
+                      </div>
+                      {!task.done && (
+                        <button onClick={() => startEdit(task)} title="Edit" style={{ background: "none", border: "none", cursor: "pointer", color: "#2e3347", marginTop: 2, flexShrink: 0 }}
+                          onMouseEnter={e => e.currentTarget.style.color = "#818cf8"}
+                          onMouseLeave={e => e.currentTarget.style.color = "#2e3347"}>
+                          <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M11.5 2.5l2 2L5 13H3v-2L11.5 2.5z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
+                        </button>
+                      )}
+                      <button onClick={() => deleteTask(task.id)} title="Delete" style={{ background: "none", border: "none", cursor: "pointer", color: "#2e3347", marginTop: 2, flexShrink: 0 }}
+                        onMouseEnter={e => e.currentTarget.style.color = "#f87171"}
+                        onMouseLeave={e => e.currentTarget.style.color = "#2e3347"}>
+                        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M3 4h10M6 4V3h4v1M5 4v8a1 1 0 001 1h4a1 1 0 001-1V4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {dbLoaded && counts.completed > 0 && filter !== "Active" && (
+              <button onClick={clearCompleted}
+                style={{ marginTop: 12, width: "100%", background: "none", border: "none", cursor: "pointer", fontSize: 11, color: "#334155", padding: "8px", transition: "color 0.15s" }}
+                onMouseEnter={e => e.currentTarget.style.color = "#f87171"}
+                onMouseLeave={e => e.currentTarget.style.color = "#334155"}>
+                Clear {counts.completed} completed task{counts.completed !== 1 ? "s" : ""}
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
