@@ -9,6 +9,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
   <!-- Firebase -->
   <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -21,8 +22,9 @@
   <div id="root"></div>
 
   <script>
+    // Initialise Firebase
     const firebaseConfig = {
-      apiKey: "AIzaSyA1ocSn08pwsFgDCW3KjjqmDaIi3dNzMJQ",
+      apiKey: "AIzaSyCJpQCjMg-Ik0rEO5ElbLiRY6qVvs4dBcw",
       authDomain: "marks-to-do-app.firebaseapp.com",
       databaseURL: "https://marks-to-do-app-default-rtdb.firebaseio.com",
       projectId: "marks-to-do-app",
@@ -31,7 +33,15 @@
       appId: "1:878808532775:web:dc22ff7116391532388b02"
     };
     firebase.initializeApp(firebaseConfig);
-    window.db = firebase.database();
+
+    // Sign in anonymously — required by Firebase Security Rules.
+    // The app won't connect to the database until auth completes.
+    firebase.auth().signInAnonymously()
+      .then(() => {
+        window.db = firebase.database();
+        window.dispatchEvent(new CustomEvent('firebase-ready'));
+      })
+      .catch(err => console.error('Firebase sign-in failed:', err));
   </script>
 
   <script type="text/babel">
@@ -57,9 +67,10 @@
       return { text: `Due ${date.toLocaleDateString("en-US", { month: "short", day: "numeric" })}`, color: "#64748b" };
     }
 
-    const DAILY_TINTS = ["rgba(79,70,229,0.25)","rgba(16,185,129,0.2)","rgba(245,158,11,0.2)","rgba(239,68,68,0.2)","rgba(14,165,233,0.25)","rgba(168,85,247,0.2)","rgba(20,184,166,0.2)"];
+    const DAILY_PHOTOS = [10, 15, 24, 37, 57, 76, 80, 85, 96, 103, 110, 123, 137, 142, 152, 167, 177, 180, 190, 196, 200, 206, 210, 214, 217, 219, 225, 230, 237, 239, 244, 246, 251];
     function getDailySeed() { const n = new Date(); return n.getFullYear() * 10000 + (n.getMonth() + 1) * 100 + n.getDate(); }
     function getDailyImage(retry = 0) { return `https://picsum.photos/seed/${getDailySeed() + retry}/900/280`; }
+    const DAILY_TINTS = ["rgba(79,70,229,0.25)","rgba(16,185,129,0.2)","rgba(245,158,11,0.2)","rgba(239,68,68,0.2)","rgba(14,165,233,0.25)","rgba(168,85,247,0.2)","rgba(20,184,166,0.2)"];
     function getDailyTint() { return DAILY_TINTS[getDailySeed() % DAILY_TINTS.length]; }
 
     function App() {
@@ -76,18 +87,33 @@
       const [dueDate, setDueDate] = useState("");
       const [filter, setFilter] = useState("All");
       const [editId, setEditId] = useState(null);
+
       const today = new Date().toISOString().split("T")[0];
 
+      // Listen to Firebase for real-time updates.
+      // Waits for anonymous auth to complete before connecting.
       useEffect(() => {
-        const ref = db.ref("tasks");
-        ref.on("value", snap => {
-          const val = snap.val();
-          setTasks(val ? Object.values(val) : []);
-          setDbLoaded(true);
-        });
-        return () => ref.off();
+        let ref;
+        function startListening() {
+          ref = window.db.ref("tasks");
+          ref.on("value", snap => {
+            const val = snap.val();
+            setTasks(val ? Object.values(val) : []);
+            setDbLoaded(true);
+          });
+        }
+        if (window.db) {
+          startListening();
+        } else {
+          window.addEventListener('firebase-ready', startListening, { once: true });
+        }
+        return () => {
+          window.removeEventListener('firebase-ready', startListening);
+          if (ref) ref.off();
+        };
       }, []);
 
+      // Write a task directly to Firebase
       function saveTask(task) {
         setSyncing(true);
         db.ref("tasks/" + task.id).set(task).then(() => setSyncing(false));
@@ -138,6 +164,8 @@
       return (
         <div style={{ minHeight: "100vh", display: "flex", justifyContent: "center", alignItems: "flex-start", padding: "40px 16px 80px", background: "#0f1117" }}>
           <div style={{ width: "100%", maxWidth: 500 }}>
+
+            {/* Daily photo header */}
             <div style={{ borderRadius: 20, overflow: "hidden", marginBottom: 20, position: "relative", height: 160, background: "#1a1d27", border: "1px solid #2e3347" }}>
               {!imgLoaded && !imgError && (
                 <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", gap: 8 }}>
@@ -160,6 +188,7 @@
                   <h1 style={{ fontSize: 22, fontWeight: 800, color: "#f1f5f9", letterSpacing: "-0.5px", textShadow: "0 1px 8px rgba(0,0,0,0.8)" }}>Mark's To-Do List</h1>
                   <p style={{ color: "#94a3b8", fontSize: 12, marginTop: 2 }}>{counts.active} task{counts.active !== 1 ? "s" : ""} remaining · {new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}</p>
                 </div>
+                {/* Sync indicator */}
                 <div style={{ display: "flex", alignItems: "center", gap: 5, background: "rgba(15,17,23,0.6)", borderRadius: 20, padding: "4px 10px" }}>
                   <div style={{ width: 7, height: 7, borderRadius: "50%", background: syncing ? "#f59e0b" : dbLoaded ? "#22c55e" : "#475569", transition: "background 0.3s" }}></div>
                   <span style={{ fontSize: 10, color: "#94a3b8", fontWeight: 600 }}>{syncing ? "Saving…" : dbLoaded ? "Synced" : "Connecting…"}</span>
@@ -167,12 +196,16 @@
               </div>
             </div>
             <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+
+            {/* Loading state */}
             {!dbLoaded && (
               <div style={{ textAlign: "center", padding: "32px 0", color: "#475569", fontSize: 13, display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
                 <div style={{ width: 16, height: 16, border: "2px solid #2e3347", borderTopColor: "#6366f1", borderRadius: "50%", animation: "spin 0.8s linear infinite" }}></div>
                 Loading your tasks from the cloud…
               </div>
             )}
+
+            {/* Input card */}
             {dbLoaded && (
               <div style={{ background: "#1a1d27", borderRadius: 16, border: "1px solid #2e3347", padding: 16, marginBottom: 12, boxShadow: "0 4px 24px rgba(0,0,0,0.4)" }}>
                 <input
@@ -206,6 +239,8 @@
                 </div>
               </div>
             )}
+
+            {/* Filters */}
             {dbLoaded && (
               <div style={{ display: "flex", gap: 4, background: "#1a1d27", border: "1px solid #2e3347", borderRadius: 12, padding: 4, marginBottom: 12 }}>
                 {["All", "Active", "Completed"].map(f => (
@@ -215,6 +250,8 @@
                 ))}
               </div>
             )}
+
+            {/* Tasks */}
             {dbLoaded && (
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 {filtered.length === 0 && (
@@ -256,6 +293,8 @@
                 })}
               </div>
             )}
+
+            {/* Clear completed */}
             {dbLoaded && counts.completed > 0 && filter !== "Active" && (
               <button onClick={clearCompleted}
                 style={{ marginTop: 12, width: "100%", background: "none", border: "none", cursor: "pointer", fontSize: 11, color: "#334155", padding: "8px", transition: "color 0.15s" }}
